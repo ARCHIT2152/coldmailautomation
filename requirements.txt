@@ -1,0 +1,12 @@
+streamlit
+google-generativeai
+sqlalchemy
+beautifulsoup4
+requests
+duckduckgo-search
+python-dotenv
+pandas
+schedule
+aiohttp
+nest_asyncio
+tenacity
