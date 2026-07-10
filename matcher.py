@@ -14,10 +14,10 @@ else:
 
 class Matcher:
     def __init__(self):
-        # Using gemini-2.5-flash as Pro is not available on free tier
-        self.model = genai.GenerativeModel('gemini-2.5-flash')
+        # Using gemini-3.5-flash
+        self.model = genai.GenerativeModel('models/gemini-3.5-flash')
 
-    @retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=2, max=10))
+    @retry(stop=stop_after_attempt(4), wait=wait_exponential(multiplier=2, min=4, max=60))
     def calculate_matches_batch(self, companies_data: list) -> dict:
         """
         Takes a list of company dicts (from researcher) and extracts all structured data 

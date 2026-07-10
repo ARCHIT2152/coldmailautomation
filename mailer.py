@@ -29,11 +29,11 @@ class Mailer:
         sent_today = [c for c in count if c.date_sent and c.date_sent.date() == today]
         return len(sent_today)
 
-    def send_email(self, to_email: str, subject: str, body: str) -> bool:
+    def send_email(self, to_email: str, subject: str, body: str) -> tuple[bool, str]:
         """Actually connects to SMTP and sends the email."""
         if not self.email or not self.password:
             logger.error("SMTP credentials not set in environment.")
-            return False
+            return False, "SMTP credentials (SENDER_EMAIL, SENDER_PASSWORD) not set in .env"
 
         msg = MIMEMultipart()
         msg['From'] = self.email
@@ -50,10 +50,10 @@ class Mailer:
             server.sendmail(self.email, to_email, text)
             server.quit()
             logger.info(f"Email successfully sent to {to_email}")
-            return True
+            return True, "Success"
         except Exception as e:
             logger.error(f"Failed to send email to {to_email}: {e}")
-            return False
+            return False, str(e)
 
     def process_pending_campaigns(self):
         """Finds pending campaigns in DB and sends them, respecting daily limits."""
@@ -74,7 +74,7 @@ class Mailer:
                 break
                 
             logger.info(f"Sending email to {campaign.contact_email} (Campaign ID: {campaign.id})")
-            success = self.send_email(campaign.contact_email, campaign.subject, campaign.body)
+            success, error_msg = self.send_email(campaign.contact_email, campaign.subject, campaign.body)
             
             if success:
                 campaign.status = "Sent"

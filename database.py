@@ -46,7 +46,10 @@ class OutreachCampaign(Base):
     date_generated = Column(DateTime, default=datetime.utcnow)
     date_sent = Column(DateTime)
     follow_up_1_date = Column(DateTime)
+    follow_up_1_body = Column(Text)
+    follow_up_1_status = Column(String(50), default="Pending") # Pending, Sent, Skipped
     follow_up_2_date = Column(DateTime)
+    is_replied = Column(Boolean, default=False)
 
 # Setup database connection - using a new file to avoid conflicts
 DB_PATH = os.path.join(os.path.dirname(__file__), 'crm_v2.db')

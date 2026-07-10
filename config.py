@@ -1,9 +1,13 @@
 import os
 from dotenv import load_dotenv
 
-load_dotenv()
+load_dotenv(override=True)
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+SERPAPI_KEY = os.getenv("SERPAPI_KEY")
+APOLLO_API_KEY = os.getenv("APOLLO_API_KEY")
+GEMINI_RPM_LIMIT = int(os.getenv("GEMINI_RPM_LIMIT", 5))
+GOOGLE_SHEET_URL = os.getenv("GOOGLE_SHEET_URL", "")
 SMTP_SERVER = os.getenv("SMTP_SERVER", "smtp.gmail.com")
 SMTP_PORT = int(os.getenv("SMTP_PORT", 587))
 SENDER_EMAIL = os.getenv("SENDER_EMAIL")

@@ -10,3 +10,6 @@ schedule
 aiohttp
 nest_asyncio
 tenacity
+gspread
+oauth2client
+google-search-results

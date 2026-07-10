@@ -44,6 +44,38 @@ class CompanyResearcher:
         except Exception as e:
             return ""
 
+    async def async_get_apollo_email(self, session: aiohttp.ClientSession, domain: str) -> str:
+        import config
+        apollo_key = getattr(config, "APOLLO_API_KEY", "")
+        if not apollo_key:
+            return ""
+            
+        url = "https://api.apollo.io/v1/people/search"
+        headers = {
+            "Cache-Control": "no-cache",
+            "Content-Type": "application/json"
+        }
+        data = {
+            "api_key": apollo_key,
+            "q_organization_domains": domain,
+            "person_titles": ["HR", "Human Resources", "Recruiter", "Founder", "CEO", "Talent", "People"],
+            "per_page": 5
+        }
+        
+        try:
+            async with session.post(url, headers=headers, json=data, timeout=10) as resp:
+                if resp.status == 200:
+                    result = await resp.json()
+                    people = result.get("people", [])
+                    for person in people:
+                        if person.get("email"):
+                            logger.info(f"Apollo found email: {person['email']} for {person.get('name')}")
+                            return person["email"]
+        except Exception as e:
+            logger.error(f"Apollo API error: {e}")
+            
+        return ""
+
     async def async_scrape_company(self, session: aiohttp.ClientSession, website_url: str) -> dict:
         logger.info(f"Scraping: {website_url}")
         
@@ -56,42 +88,69 @@ class CompanyResearcher:
         raw_text = soup.get_text(separator=' ', strip=True)
         raw_text_lower = raw_text.lower()
         
-        # 1. Detect Hiring Signals
         found_signals = [k for k in self.hiring_keywords if k in raw_text_lower]
         
-        # 2. Extract Emails with fallback permutations
-        emails = list(set(re.findall(r'[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}', html)))
-        emails = [e for e in emails if not e.startswith('hello@') and not e.endswith('sentry.io')]
-        
-        hr_email = next((e for e in emails if any(k in e.lower() for k in ['career','hr','talent','founder'])), "")
-        if not hr_email:
-            domain = urlparse(website_url).netloc.replace("www.", "")
-            hr_email = emails[0] if emails else f"careers@{domain}"
-        
-        # 3. Find Careers Page
-        careers_url = ""
+        # Deep Crawl URLs to find about/team/contact/careers
+        domain = urlparse(website_url).netloc.replace("www.", "")
+        deep_links = set()
         for a in soup.find_all('a', href=True):
-            if 'career' in a['href'].lower() or 'job' in a['href'].lower():
-                careers_url = urljoin(website_url, a['href'])
-                break
+            href = a['href'].lower()
+            if any(p in href for p in ['about', 'team', 'contact', 'career', 'job']):
+                full_url = urljoin(website_url, a['href'])
+                if domain in full_url:
+                    deep_links.add(full_url)
+        
+        # Gather all HTML for deeper inspection
+        all_html = html
+        if deep_links:
+            # Limit to max 4 deep links to avoid hanging
+            tasks = [self.async_get_page_content(session, link) for link in list(deep_links)[:4]]
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+            for res in results:
+                if isinstance(res, str):
+                    all_html += "\n" + res
+                    s = BeautifulSoup(res, 'html.parser')
+                    for script in s(["script", "style"]): script.decompose()
+                    t = s.get_text(separator=' ', strip=True)
+                    raw_text += "\n" + t
+                    found_signals.extend([k for k in self.hiring_keywords if k in t.lower()])
+                    
+        found_signals = list(set(found_signals))
+        
+        # TIER 1: Regex Web Crawling
+        emails = list(set(re.findall(r'[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}', all_html)))
+        emails = [e for e in emails if not any(x in e for x in ['sentry.io', 'w3.org', '.png', '.jpg', 'example.com'])]
+        
+        hr_email = ""
+        human_email = next((e for e in emails if any(k in e.lower() for k in ['career','hr','talent','founder'])), "")
+        
+        if human_email:
+            hr_email = human_email
+            logger.info(f"Tier 1 (Web Crawl) found HR email: {hr_email}")
+        else:
+            name_emails = [e for e in emails if not any(k in e.lower() for k in ['info@', 'contact@', 'hello@', 'support@', 'sales@', 'admin@'])]
+            if name_emails:
+                hr_email = name_emails[0]
+                logger.info(f"Tier 1 (Web Crawl) found personal email: {hr_email}")
                 
-        # Scrape careers page if exists to add to raw text
-        if careers_url:
-            c_html = await self.async_get_page_content(session, careers_url)
-            c_soup = BeautifulSoup(c_html, 'html.parser')
-            for script in c_soup(["script", "style"]): script.decompose()
-            c_text = c_soup.get_text(separator=' ', strip=True)
-            raw_text += "\n" + c_text
-            
-            # Re-check signals on careers page
-            found_signals.extend([k for k in self.hiring_keywords if k in c_text.lower()])
-            found_signals = list(set(found_signals))
+        # TIER 2: Apollo API
+        if not hr_email:
+            logger.info(f"Tier 1 failed for {domain}. Trying Tier 2 (Apollo API)...")
+            apollo_email = await self.async_get_apollo_email(session, domain)
+            if apollo_email:
+                hr_email = apollo_email
+                logger.info(f"Tier 2 (Apollo API) succeeded: {hr_email}")
+                
+        # TIER 3: Fallback
+        if not hr_email:
+            logger.info(f"Tier 2 failed for {domain}. Using Tier 3 Fallback.")
+            hr_email = emails[0] if emails else f"careers@{domain}"
             
         return {
             "website": website_url,
             "description_text": raw_text[:5000],
             "hr_email": hr_email,
-            "careers_url": careers_url,
+            "careers_url": next((l for l in deep_links if 'career' in l or 'job' in l), ""),
             "hiring_signals": ",".join(found_signals)
         }
 

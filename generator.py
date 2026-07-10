@@ -1,6 +1,9 @@
 import google.generativeai as genai
 import config
 import logging
+from tenacity import retry, wait_exponential, stop_after_attempt
+import json
+import re
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -10,59 +13,73 @@ if config.GEMINI_API_KEY:
 
 class EmailGenerator:
     def __init__(self):
-        # Using gemini-2.5-flash as Pro is not available on free tier
-        self.model = genai.GenerativeModel('gemini-2.5-flash')
+        # Using gemini-3.5-flash to utilize remaining RPD
+        self.model = genai.GenerativeModel('models/gemini-3.5-flash')
+
+    @retry(wait=wait_exponential(multiplier=2, min=4, max=60), stop=stop_after_attempt(4))
+    def _call_gemini(self, prompt: str) -> dict:
+        response = self.model.generate_content(prompt)
+        text = response.text.strip()
+        
+        # Robust JSON extraction
+        match = re.search(r'\{.*\}', text, re.DOTALL)
+        if match:
+            text = match.group(0)
+            
+        return json.loads(text)
 
     def generate_emails(self, company_name: str, company_info: str, match_reasoning: str, contact_name: str = "Hiring Team") -> dict:
         """
         Generates highly personalized emails based on company info and user's profile.
         """
         prompt = f"""
-        You are {config.USER_NAME}, a highly ambitious {config.USER_ROLE}.
-        You are writing a cold email to {contact_name} at {company_name} to inquire about a potential internship.
+        You are an expert cold-email writer helping {config.USER_NAME} (a {config.USER_ROLE}) reach out to companies for potential roles/internships.
         
-        YOUR PROFILE:
+        CANDIDATE'S PROFILE:
         {config.USER_RESUME_SUMMARY}
         
-        COMPANY INFO:
+        STEP 1 — RESEARCH:
+        Review the following provided information about {company_name} to understand what they do, their recent news, and why it's interesting:
+        COMPANY INFO SCRAPED FROM WEBSITE:
         {company_info[:4000]}
         
-        WHY YOU ARE A MATCH (AI Analysis):
+        WHY THEY ARE A MATCH:
         {match_reasoning}
-        
-        TASK:
-        Write a highly personalized, professional, and enthusiastic cold email. 
-        RULES:
-        1. Avoid generic templates ("I hope this email finds you well", "I am writing to express my interest..."). Start strong.
-        2. Mention something specific about the company's work/product from the COMPANY INFO.
-        3. Explain why your projects (e.g., Weapon Detection with YOLOv8, Mental Health Classifier) are relevant to them.
-        4. Mention the specific technologies you know that align with their stack.
-        5. Politely ask if they have any internship opportunities or if they'd be open to a quick chat.
-        6. Keep it concise, under 200 words if possible.
+
+        If the research returns no reliable information, do NOT fabricate facts — fall back to a more general but still non-generic angle based on the company's known industry/category.
+
+        STEP 2 — WRITE THE EMAIL:
+        Write a short, specific cold email to {contact_name} at {company_name} following these rules:
+
+        STRUCTURE:
+        1. Subject line: specific and non-generic (NOT "Interested in {company_name}"). Reference a concrete hook — e.g. a product, a problem they solve, or a shared interest. Under 60 characters.
+        2. Opening line: Show you've done your homework. Reference ONE specific, real thing about the company (a product feature, a recent launch, their mission, a technical approach) — not "I am very interested in your work."
+        3. Bridge: Connect that specific thing to ONE relevant piece of the candidate's background (a project, skill, or experience) — explain WHY it's relevant, not just that it exists.
+        4. Ask: A clear, low-friction call to action (e.g., "Would you be open to a 15-minute call?" or "Is there a role on the team I could apply to?"). Avoid vague asks like "could we connect?"
+        5. Sign-off: {config.USER_NAME}, and 1-line credibility signal (e.g., current role/degree, portfolio/LinkedIn link if available).
+
+        TONE & CONSTRAINTS:
+        - Conversational, confident, not desperate or overly formal
+        - 100-150 words MAX in the body
+        - No buzzwords ("passionate," "synergy," "leverage," "dynamic environment")
+        - No generic filler sentences that could apply to any company
+        - Must include at least one fact specific to {company_name} that proves real research was done
+        - Do not invent facts, statistics, or quotes about the company
         
         Also generate:
-        - A compelling subject line.
-        - A short 300-character LinkedIn connection request message.
+        - A short 300-character LinkedIn connection request message based on the same principles.
         
         OUTPUT FORMAT:
         Provide a JSON object exactly like this:
         {{
             "subject": "String - The email subject line",
-            "body": "String - The full email body, formatted with newlines (\\n). End with your name.",
+            "body": "String - The full email body, formatted with newlines (\\n).",
             "linkedin_message": "String - The short LinkedIn note."
         }}
         """
         
         try:
-            response = self.model.generate_content(prompt)
-            import json
-            text = response.text.strip()
-            if text.startswith("```json"):
-                text = text[7:]
-            if text.endswith("```"):
-                text = text[:-3]
-                
-            result = json.loads(text.strip())
+            result = self._call_gemini(prompt)
             return {
                 "subject": result.get("subject", ""),
                 "body": result.get("body", ""),
@@ -70,11 +87,43 @@ class EmailGenerator:
             }
         except Exception as e:
             logger.error(f"Error generating email for {company_name}: {e}")
-            return {
-                "subject": f"Interested in {company_name}",
-                "body": f"Hi {contact_name},\n\nI am very interested in your work at {company_name}. Could we connect?\n\nBest,\n{config.USER_NAME}",
-                "linkedin_message": f"Hi {contact_name}, I love the work {company_name} is doing in AI. I'm a B.Tech AI/ML student and would love to connect!"
-            }
+            error_msg = str(e)
+            if "ResourceExhausted" in error_msg or "429" in error_msg:
+                error_msg = f"Gemini API Quota Exhausted! You have hit the Free Tier limit (Max {getattr(config, 'GEMINI_RPM_LIMIT', 5)} req/min or Daily limit). Please wait 60 seconds and try again."
+            return {"error": error_msg}
+
+    def generate_follow_up(self, company_name: str, original_body: str) -> dict:
+        """
+        Generates a short, polite follow-up email referring to the original email.
+        """
+        prompt = f"""
+        You are an expert cold-email writer helping {config.USER_NAME} follow up on a previous cold email sent to {company_name}.
+        
+        ORIGINAL EMAIL SENT 4 DAYS AGO:
+        {original_body}
+        
+        STEP 1 — WRITE THE FOLLOW-UP:
+        Write a very short (2-3 sentences max) polite follow-up.
+        It should:
+        1. Gently bump the original email.
+        2. Reiterate a tiny bit of value or just ask if they had time to review it.
+        3. Be extremely low friction (e.g. "Just floating this to the top of your inbox", "No rush, but wanted to follow up...").
+        4. Sign off with {config.USER_NAME}.
+        
+        Do NOT write a subject line. We will prepend "Re: " to the original subject.
+        
+        OUTPUT FORMAT:
+        Provide a JSON object exactly like this:
+        {{
+            "body": "String - The follow up email body"
+        }}
+        """
+        try:
+            result = self._call_gemini(prompt)
+            return {"body": result.get("body", "")}
+        except Exception as e:
+            logger.error(f"Error generating follow up for {company_name}: {e}")
+            return {"error": str(e)}
 
 if __name__ == "__main__":
     gen = EmailGenerator()
